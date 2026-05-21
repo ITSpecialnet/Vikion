@@ -1,0 +1,182 @@
+name: vikion
+
+services:
+  # ---------------------------------------------------------------------
+  # models-init — одноразовый sidecar.
+  # При первом старте скачивает gguf-модели (LLM + embeddings) в named
+  # volume `models_data`. Идемпотентный: уже существующие непустые файлы
+  # пропускает. После успешного завершения api дожидается condition: service_completed_successfully.
+  # ---------------------------------------------------------------------
+  models-init:
+    image: curlimages/curl:8.11.0
+    container_name: vikion-models-init
+    user: "0:0"
+    environment:
+      MODELS_DIR: /models
+      MODEL_LLM_URL: "${MODEL_LLM_URL}"
+      MODEL_LLM_FILENAME: "${MODEL_LLM_FILENAME}"
+      MODEL_EMBEDDING_URL: "${MODEL_EMBEDDING_URL}"
+      MODEL_EMBEDDING_FILENAME: "${MODEL_EMBEDDING_FILENAME}"
+    volumes:
+      - models_data:/models
+      - ./scripts/download-models.sh:/usr/local/bin/download-models.sh:ro
+    entrypoint: ["sh", "/usr/local/bin/download-models.sh"]
+    restart: "no"
+    networks:
+      - vikion-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  postgres:
+    image: postgres:17
+    container_name: vikion-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-vikion}"
+      POSTGRES_USER: "${POSTGRES_USER:-vikion}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      PGDATA: "/var/lib/postgresql/data/pgdata"
+    expose:
+      - "5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-vikion}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - vikion-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+  chromadb:
+    image: chromadb/chroma:1.5.6.dev21
+    container_name: vikion-chromadb
+    restart: unless-stopped
+    environment:
+      IS_PERSISTENT: "TRUE"
+      PERSIST_DIRECTORY: /chroma/chroma-data
+      ANONYMIZED_TELEMETRY: "FALSE"
+    expose:
+      - "8000"
+    volumes:
+      - chroma_data:/chroma/chroma-data
+    networks:
+      - vikion-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+  api:
+    image: registry.itspecial-tech.ru/vikion.api:${IMAGE_TAG:-latest}
+    container_name: vikion-api
+    restart: unless-stopped
+    depends_on:
+      models-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      chromadb:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      ASPNETCORE_ENVIRONMENT: "Production"
+      ASPNETCORE_HTTP_PORTS: "5000"
+      ASPNETCORE_URLS: "http://0.0.0.0:5000"
+      # Reverse proxy впереди — доверяем X-Forwarded-* от nginx (и от любого
+      # внешнего TLS-прокси, который может стоять перед nginx).
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      LICENSE_FILE: "/license/license.lic"
+      ConnectionStrings__PGConnection: "Host=postgres;Database=${POSTGRES_DB:-vikion};Username=${POSTGRES_USER:-vikion};Password=${POSTGRES_PASSWORD}"
+      Chroma__Url: "http://chromadb:8000"
+      LLM__ModelPath: "/app/models/${MODEL_LLM_FILENAME}"
+      LLM__EmbeddingModelPath: "/app/models/${MODEL_EMBEDDING_FILENAME}"
+    expose:
+      - "5000"
+    volumes:
+      - ./license:/license:ro
+      - models_data:/app/models:ro
+    networks:
+      - vikion-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+  web-app:
+    image: registry.itspecial-tech.ru/vikion.web.app:${IMAGE_TAG:-latest}
+    container_name: vikion-web-app
+    restart: unless-stopped
+    depends_on:
+      - api
+    env_file:
+      - .env
+    environment:
+      ASPNETCORE_ENVIRONMENT: "Production"
+      ASPNETCORE_HTTP_PORTS: "5001"
+      ASPNETCORE_URLS: "http://0.0.0.0:5001"
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      ApiBase: "http://api:5000/"
+      KEYS_DIRECTORY: "/app/data-protection-keys"
+    expose:
+      - "5001"
+    volumes:
+      - data_protection_keys:/app/data-protection-keys
+    networks:
+      - vikion-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+  # ---------------------------------------------------------------------
+  # nginx — reverse proxy (только HTTP).
+  # Маршрутизация: /api/* → api, /health → api, всё остальное → web-app.
+  # TLS здесь НЕ терминируется; для HTTPS поставьте внешний прокси
+  # (см. README → раздел «TLS / HTTPS»).
+  # ---------------------------------------------------------------------
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: vikion-nginx
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started
+      web-app:
+        condition: service_started
+    environment:
+      DOMAIN_NAME: "${DOMAIN_NAME:-localhost}"
+      NGINX_ENVSUBST_FILTER: "DOMAIN_NAME"
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+    ports:
+      - "80:80"
+    networks:
+      - vikion-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+networks:
+  vikion-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  chroma_data:
+  models_data:
+  data_protection_keys:
