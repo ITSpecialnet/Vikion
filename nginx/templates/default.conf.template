@@ -50,7 +50,59 @@ server {
     proxy_read_timeout    600s;
 
     # -----------------------------------------------------------
-    # API — всё, что начинается на /api/, идёт в Vikion.Server.
+    # Собственные серверные эндпоинты web-app под /api/ — исторически тот же
+    # префикс, что и у Vikion.Server, но это разные процессы/контракты.
+    # Точное совпадение (location =) у nginx имеет приоритет над префиксным
+    # /api/ ниже независимо от порядка блоков в файле — благодаря этому эти
+    # четыре пути не перехватываются общим правилом /api/ → api:5000.
+    # При добавлении нового собственного /api/... эндпоинта в web-app —
+    # добавьте ещё один такой же блок сюда.
+    location = /api/wasm-loaded {
+        proxy_pass http://vikion_web_app;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host  $host;
+    }
+
+    location = /api/auth/login {
+        proxy_pass http://vikion_web_app;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host  $host;
+    }
+
+    location = /api/auth/exchange {
+        proxy_pass http://vikion_web_app;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host  $host;
+    }
+
+    # Особо важный случай: у Vikion.Server ЕСТЬ свой /api/auth/sign-out (с
+    # другим контрактом — JSON {RefreshToken}, не form-POST) — без этого
+    # exact-match блока запрос молча уходил бы не туда: не 404, а тихий сбой
+    # выхода из системы (cookie web-app не очищается).
+    location = /api/auth/sign-out {
+        proxy_pass http://vikion_web_app;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host  $host;
+    }
+
+    # -----------------------------------------------------------
+    # API — всё остальное, что начинается на /api/, идёт в Vikion.Server.
     # Маршруты сервера уже начинаются с /api, перепись пути не нужна.
     # -----------------------------------------------------------
     location /api/ {
@@ -76,6 +128,36 @@ server {
         proxy_set_header Host              $host;
         proxy_set_header X-Forwarded-Proto $forwarded_proto;
         proxy_set_header X-Forwarded-Host  $host;
+    }
+
+    # -----------------------------------------------------------
+    # appsettings.json для Blazor WASM — единственный конфиг, который
+    # читает браузер (клиентский ApiBase). В образе web-app его значение
+    # захардкожено на http://localhost:5000/ — из браузера этот адрес
+    # недоступен (у web-app только expose, без ports) и вдобавок он
+    # кросс-origin → запросы блокирует CORS. Поэтому переписываем
+    # значение на относительный "/": страница и API живут на одном
+    # origin, а /api/* nginx и так проксирует на api:5000.
+    # sub_filter работает только с НЕсжатым телом ответа, поэтому
+    # просим апстрим не отдавать gzip (Accept-Encoding: "").
+    # -----------------------------------------------------------
+    location = /appsettings.json {
+        proxy_pass http://vikion_web_app;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header Accept-Encoding   "";
+
+        # Обе формы (с '/' и без) — на случай если в образе поменяют
+        # формат значения.
+        sub_filter_types *;
+        sub_filter_once off;
+        sub_filter 'http://localhost:5000/' '/';
+        sub_filter 'http://localhost:5000'  '/';
     }
 
     # -----------------------------------------------------------

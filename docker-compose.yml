@@ -9,7 +9,6 @@ services:
   # ---------------------------------------------------------------------
   models-init:
     image: curlimages/curl:8.11.0
-    container_name: vikion-models-init
     user: "0:0"
     environment:
       MODELS_DIR: /models
@@ -32,7 +31,6 @@ services:
 
   postgres:
     image: postgres:17
-    container_name: vikion-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: "${POSTGRES_DB:-vikion}"
@@ -58,7 +56,6 @@ services:
 
   chromadb:
     image: chromadb/chroma:1.5.6.dev21
-    container_name: vikion-chromadb
     restart: unless-stopped
     environment:
       IS_PERSISTENT: "TRUE"
@@ -76,9 +73,55 @@ services:
         max-size: "100m"
         max-file: "5"
 
+  # ---------------------------------------------------------------------
+  # llama-server — сервис генерации ответов. api обращается к нему по HTTP/SSE
+  # (OpenAI-совместимый эндпоинт /v1/chat/completions) вместо загрузки модели
+  # в собственном процессе.
+  # -c (общий KV-кэш на все слоты) должен быть равен ContextSize × np — при
+  # рассинхронизации доступный контекст на чат тихо уменьшается вдвое, без
+  # ошибки.
+  # ---------------------------------------------------------------------
+  llama-server:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    command:
+      - -m
+      - /models/${MODEL_LLM_FILENAME}
+      - -c
+      - "16384"
+      - -np
+      - "2"
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - --flash-attn
+      - "on"
+      - --cache-reuse
+      - "256"
+      - --reasoning
+      - "off"
+    volumes:
+      - models_data:/models:ro
+    depends_on:
+      models-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 300s
+    restart: unless-stopped
+    networks:
+      - vikion-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+
   api:
     image: registry.itspecial-tech.ru/vikion.api:${IMAGE_TAG:-latest}
-    container_name: vikion-api
     restart: unless-stopped
     depends_on:
       models-init:
@@ -87,6 +130,8 @@ services:
         condition: service_healthy
       chromadb:
         condition: service_started
+      llama-server:
+        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -99,13 +144,18 @@ services:
       LICENSE_FILE: "/license/license.lic"
       ConnectionStrings__PGConnection: "Host=postgres;Database=${POSTGRES_DB:-vikion};Username=${POSTGRES_USER:-vikion};Password=${POSTGRES_PASSWORD}"
       Chroma__Url: "http://chromadb:8000"
-      LLM__ModelPath: "/app/models/${MODEL_LLM_FILENAME}"
+      LLM__BaseUrl: "http://llama-server:8080/"
       LLM__EmbeddingModelPath: "/app/models/${MODEL_EMBEDDING_FILENAME}"
+      # Локальный бэкап результата проверки лицензии (для офлайн-режима при недоступности CLM).
+      # Каталог создан и передан во владение $APP_UID ещё в образе (Dockerfile) — без этого
+      # непривилегированный процесс не смог бы создать дефолтный /var/lib/vikion/licensing.
+      Licensing__CacheDirectory: "/app/license-cache"
     expose:
       - "5000"
     volumes:
       - ./license:/license:ro
       - models_data:/app/models:ro
+      - license_cache:/app/license-cache
     networks:
       - vikion-network
     logging:
@@ -116,7 +166,6 @@ services:
 
   web-app:
     image: registry.itspecial-tech.ru/vikion.web.app:${IMAGE_TAG:-latest}
-    container_name: vikion-web-app
     restart: unless-stopped
     depends_on:
       - api
@@ -149,7 +198,6 @@ services:
   # ---------------------------------------------------------------------
   nginx:
     image: nginx:1.27-alpine
-    container_name: vikion-nginx
     restart: unless-stopped
     depends_on:
       api:
@@ -180,3 +228,4 @@ volumes:
   chroma_data:
   models_data:
   data_protection_keys:
+  license_cache:
