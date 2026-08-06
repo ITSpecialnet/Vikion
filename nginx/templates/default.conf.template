@@ -102,6 +102,27 @@ server {
     }
 
     # -----------------------------------------------------------
+    # Отдельный префикс для браузерного WASM-клиента (см. wasm-appsettings.json,
+    # Vikion.Web.App.Client/Program.cs) — не пересекается с /api/, где у web-app
+    # есть собственные одноимённые пути (например /api/auth/sign-out — свой,
+    # cookie-based, отличный от JWT-эндпоинта Vikion.Server). Без единого
+    # исключения: весь /backend/... всегда идёт в Vikion.Server.
+    # -----------------------------------------------------------
+    location /backend/ {
+        rewrite ^/backend/(.*)$ /$1 break;
+        proxy_pass http://vikion_api;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host  $host;
+
+        proxy_buffering off;
+    }
+
+    # -----------------------------------------------------------
     # API — всё остальное, что начинается на /api/, идёт в Vikion.Server.
     # Маршруты сервера уже начинаются с /api, перепись пути не нужна.
     # -----------------------------------------------------------
@@ -128,36 +149,6 @@ server {
         proxy_set_header Host              $host;
         proxy_set_header X-Forwarded-Proto $forwarded_proto;
         proxy_set_header X-Forwarded-Host  $host;
-    }
-
-    # -----------------------------------------------------------
-    # appsettings.json для Blazor WASM — единственный конфиг, который
-    # читает браузер (клиентский ApiBase). В образе web-app его значение
-    # захардкожено на http://localhost:5000/ — из браузера этот адрес
-    # недоступен (у web-app только expose, без ports) и вдобавок он
-    # кросс-origin → запросы блокирует CORS. Поэтому переписываем
-    # значение на относительный "/": страница и API живут на одном
-    # origin, а /api/* nginx и так проксирует на api:5000.
-    # sub_filter работает только с НЕсжатым телом ответа, поэтому
-    # просим апстрим не отдавать gzip (Accept-Encoding: "").
-    # -----------------------------------------------------------
-    location = /appsettings.json {
-        proxy_pass http://vikion_web_app;
-        proxy_http_version 1.1;
-
-        proxy_set_header Host              $host;
-        proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $forwarded_proto;
-        proxy_set_header X-Forwarded-Host  $host;
-        proxy_set_header Accept-Encoding   "";
-
-        # Обе формы (с '/' и без) — на случай если в образе поменяют
-        # формат значения.
-        sub_filter_types *;
-        sub_filter_once off;
-        sub_filter 'http://localhost:5000/' '/';
-        sub_filter 'http://localhost:5000'  '/';
     }
 
     # -----------------------------------------------------------

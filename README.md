@@ -213,7 +213,9 @@ plain HTTP request was sent to HTTPS port**. Варианты решения: н
 Входящий в compose nginx-контейнер принимает HTTP на порту 80 и
 выполняет проксирование по следующим правилам:
 
-- `/api/...` → `api:5000` (Vikion.Server)
+- `/api/wasm-loaded`, `/api/auth/login`, `/api/auth/exchange`, `/api/auth/sign-out` (точное совпадение) → `web-app:5001` — собственные серверные эндпоинты веб-приложения, исторически на том же префиксе, что и Vikion.Server
+- `/backend/...` → `api:5000` (с отбрасыванием префикса `/backend/`) — под этим адресом к Vikion.Server обращается браузерный WASM-клиент (см. `wasm-appsettings.json`); отдельный от `/api/` префикс, чтобы не пересекаться с перечисленными выше путями веб-приложения
+- `/api/...` (всё остальное) → `api:5000` (Vikion.Server)
 - `/health` → `api:5000/health`
 - все прочие запросы → `web-app:5001` (веб-приложение)
 
@@ -273,6 +275,7 @@ docker compose up -d
 .
 ├── docker-compose.yml                — описание сервисов
 ├── .env                              — конфигурация (редактируется при развёртывании)
+├── wasm-appsettings.json             — ApiBase для браузерного WASM-клиента (пусто — same-origin через /backend/, см. раздел «Маршрутизация»)
 ├── license/
 │   └── license.lic                   — файл лицензии
 ├── nginx/

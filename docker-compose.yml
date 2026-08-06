@@ -178,10 +178,14 @@ services:
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
       ApiBase: "http://api:5000/"
       KEYS_DIRECTORY: "/app/data-protection-keys"
+      # Browser-side WASM ApiBase override — empty here on purpose, see wasm-appsettings.json
+      # and Vikion.Web.App.Client/Program.cs (falls back to same-origin "backend/" via nginx).
+      WASM_APPSETTINGS_PATH: "/app/wasm-config/appsettings.json"
     expose:
       - "5001"
     volumes:
       - data_protection_keys:/app/data-protection-keys
+      - ./wasm-appsettings.json:/app/wasm-config/appsettings.json:ro
     networks:
       - vikion-network
     logging:
