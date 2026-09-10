@@ -57,14 +57,17 @@ services:
   chromadb:
     image: chromadb/chroma:1.5.6.dev21
     restart: unless-stopped
+    # IS_PERSISTENT/PERSIST_DIRECTORY — легаси-переменные Chroma до версии 1.0, этот образ (1.x,
+    # переписан на Rust) их полностью игнорирует и всегда пишет данные в фиксированный путь /data —
+    # проверено по логам старта («persist_path: /data») и тем, что примонтированный
+    # /chroma/chroma-data оставался пустым, пока /data содержал chroma.sqlite3. Вместо переменных
+    # монтируем volume прямо в /data.
     environment:
-      IS_PERSISTENT: "TRUE"
-      PERSIST_DIRECTORY: /chroma/chroma-data
       ANONYMIZED_TELEMETRY: "FALSE"
     expose:
       - "8000"
     volumes:
-      - chroma_data:/chroma/chroma-data
+      - chroma_data:/data
     networks:
       - vikion-network
     logging:
